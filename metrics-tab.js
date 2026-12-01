@@ -1179,7 +1179,7 @@
             class: "pp-mt-btn",
             "data-scale": "log",
             text: "Log",
-            title: "Toggle logarithmic USD Y-axis (useful for spiky fees/liquidations or long-horizon growth)",
+            title: "Toggle logarithmic Y-axis (applies to both USD and % of HL)",
             onclick: () => {
                 state.prefs.logScale = !state.prefs.logScale;
                 savePrefs();
@@ -1727,18 +1727,17 @@
         const usdScale = buildUsdYScale(usdValues, m.top, height, state.prefs.logScale);
 
         const pctValues = hlPts.map((p) => p.hlPct);
-        const pctMaxRaw = pctValues.length ? Math.max(...pctValues) : 1;
-        const pctMax = pctMaxRaw > 0 ? pctMaxRaw * 1.15 : 1;
+        const pctScale = buildUsdYScale(pctValues, m.top, height, state.prefs.logScale);
 
         const isBar = metric.chartType === "bar";
         const padX = isBar && pts.length > 1 ? Math.min(12, width / (pts.length * 2)) : 0;
         const plotW = Math.max(1, width - padX * 2);
         const X = (i) => (pts.length === 1 ? m.left + width / 2 : m.left + padX + (i / (pts.length - 1)) * plotW);
         const Yusd = usdScale.yOf;
-        const Ypct = (v) => m.top + height - (v / pctMax) * height;
+        const Ypct = pctScale.yOf;
         const fmt = (n) => n.toFixed(1);
 
-        ui.geom = { left: m.left, top: m.top, width, height, padX, plotW, Yusd, pctMax, dual, canDrawHl, showUsd, metric };
+        ui.geom = { left: m.left, top: m.top, width, height, padX, plotW, Yusd, Ypct, pctIsLog: pctScale.isLog, dual, canDrawHl, showUsd, metric };
         ui.svgRect = null;
 
         const frag = document.createDocumentFragment();
@@ -1764,7 +1763,6 @@
         frag.append(defs);
 
         // Horizontal gridlines & Y-axis ticks (linear or log)
-        const gridCount = 4;
         if (showUsd) {
             for (const v of usdScale.ticks) {
                 const y = Yusd(v);
@@ -1777,8 +1775,7 @@
             }
         }
         if (canDrawHl) {
-            const pctStep = niceStep(pctMax, gridCount);
-            for (let v = pctStep; v <= pctMax; v += pctStep) {
+            for (const v of pctScale.ticks) {
                 const y = Ypct(v);
                 if (!showUsd) {
                     frag.append(svgEl("line", {
@@ -1858,8 +1855,10 @@
             const segments = [];
             let seg = [];
             for (let i = 0; i < pts.length; i++) {
-                if (pts[i].hlPct !== null) {
-                    seg.push({ i, v: pts[i].hlPct });
+                const val = pts[i].hlPct;
+                const valid = val !== null && (!pctScale.isLog || val > 0);
+                if (valid) {
+                    seg.push({ i, v: val });
                 } else if (seg.length) {
                     segments.push(seg);
                     seg = [];
@@ -1913,7 +1912,7 @@
         const pts = state.model.points;
         const idx = Math.max(0, Math.min(pts.length - 1, state.hoverIdx));
         const p = pts[idx];
-        const { left, top, width, height, padX, plotW, Yusd, pctMax, canDrawHl, showUsd, metric } = ui.geom;
+        const { left, width, padX, plotW, Yusd, Ypct, pctIsLog, canDrawHl, showUsd, metric } = ui.geom;
         const mult = usdMultiplier(metric);
 
         const cx = pts.length === 1 ? left + width / 2 : left + padX + (idx / (pts.length - 1)) * plotW;
@@ -1933,9 +1932,9 @@
             }
         }
         if (ui.dotHl) {
-            if (canDrawHl && p.hlPct !== null) {
+            if (canDrawHl && p.hlPct !== null && (!pctIsLog || p.hlPct > 0)) {
                 ui.dotHl.setAttribute("cx", cxStr);
-                ui.dotHl.setAttribute("cy", (top + height - (p.hlPct / pctMax) * height).toFixed(1));
+                ui.dotHl.setAttribute("cy", Ypct(p.hlPct).toFixed(1));
                 ui.dotHl.style.display = "";
             } else {
                 ui.dotHl.style.display = "none";

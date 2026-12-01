@@ -33,7 +33,7 @@ Injects a **Metrics** tab next to Lighter's **Price / Funding / Details** tabs:
 - **Liq Fees (`Liq Fees (USD)`):** Daily Lighter liquidation fees (standalone).
 - **Pro Depth:** Embedded Pro Depth chart directly inside Metrics.
 
-Toggle USD and `% of HL` independently to view either metric alone or overlaid on a dual Y-axis across `7D`, `30D`, `90D`, `1Y`, or `ALL`, and toggle **Log** to switch the USD Y-axis to a logarithmic scale on Open Interest, Fees, Liq Volume, and Liq Fees.
+Toggle USD and `% of HL` independently to view either metric alone or overlaid on a dual Y-axis across `7D`, `30D`, `90D`, `1Y`, or `ALL`, and toggle **Log** to switch the Y-axis (both USD and `% of HL`) to a logarithmic scale on Open Interest, Fees, Liq Volume, and Liq Fees.
 
 ### API keys (Toolbar Popup & Lighter UI)
 Click the extension's toolbar icon (or **API keys** inside the Metrics tab) to configure:
