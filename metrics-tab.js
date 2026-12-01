@@ -34,6 +34,9 @@
     const API_KEY_STORAGE = "pp_0xarchive_key";
     const HL_OI_CACHE_KEY = "pp_hl_oi_daily";
     const HL_LIQ_CACHE_KEY = "pp_hl_liq_daily";
+    const HL_VOL_CACHE_KEY = "pp_hl_vol_daily";
+    const HL_FEE_RATE_CACHE_KEY = "pp_hl_fee_rate_cache";
+    const HL_FEE_SAMPLE_TTL_MS = 24 * 60 * 60_000;
     const DEFAULT_HL_FEE_BPS = 3.5;
 
     const METRICS = [
@@ -65,12 +68,16 @@
             showHlPct: true,
             range: "30D",
             sideMode: "single", // "single" (1-sided) | "double" (2-sided) — applies to OI only
+            logScale: false,    // logarithmic USD Y-axis for OI, Fees, Liq Volume, Liq Fees
+            hlFeeAuto: true,    // auto-sample per-market HL fee rate from 0xArchive fills when key is set
             hlFeeBps: DEFAULT_HL_FEE_BPS,
         },
         hasApiKey: false,
-        hlOiCache: {},  // hlSymbol -> { days: { "YYYY-MM-DD": oi1Usd }, fetchedAt, oldestRequestedMs, planLimited30d }
-        hlLiqCache: {}, // hlSymbol -> { days: { "YYYY-MM-DD": totalUsd }, fetchedAt, oldestRequestedMs, planLimited30d }
-        hlVolCache: new Map(), // hlSymbol -> { days: Map(day -> volUsd), fetchedAt, oldestStartMs }
+        hlOiCache: {},      // hlSymbol -> { days: { "YYYY-MM-DD": oi1Usd }, fetchedAt, oldestRequestedMs, planLimited30d }
+        hlLiqCache: {},     // hlSymbol -> { days: { "YYYY-MM-DD": totalUsd }, fetchedAt, oldestRequestedMs, planLimited30d }
+        hlQuoteCache: {},   // hlSymbol -> { days: { "YYYY-MM-DD": quoteVolumeUsd }, fetchedAt, oldestRequestedMs, planLimited30d }
+        hlFeeRateCache: {}, // hlSymbol -> { effectiveBps, takerBps, makerBps, sampleCount, sampledAt }
+        hlVolCache: new Map(), // hlSymbol -> { days: Map(day -> approxVolUsd), fetchedAt, oldestStartMs }
         lighterCache: new Map(), // `${symbol}:${kind}` -> { days: Map(day -> number), fetchedAt }
         loadingLighter: false,
         loadingHl: false,
@@ -169,6 +176,83 @@
             byDay[day] = (byDay[day] || 0) + totalUsd;
         }
         return byDay;
+    }
+
+    /** 0xArchive Hyperliquid daily candles -> exact quote_volume USD per UTC day. */
+    function normalizeHlQuoteRows(rows) {
+        const byDay = {};
+        for (const r of rows || []) {
+            const ts = Number(r?.ts);
+            const qv = Number(r?.quoteVolume);
+            if (!Number.isFinite(ts) || !Number.isFinite(qv) || qv < 0) continue;
+            byDay[utcDay(ts)] = qv;
+        }
+        return byDay;
+    }
+
+    /** Merge HL free candleSnapshot volume with exact 0xArchive quote_volume (exact wins per day). */
+    function mergeVolumeMaps(candleVolMap, quoteVolObj) {
+        const merged = new Map(candleVolMap || []);
+        for (const [day, qv] of Object.entries(quoteVolObj || {})) {
+            if (Number.isFinite(qv) && qv >= 0) merged.set(day, qv);
+        }
+        return merged;
+    }
+
+    /** Build a linear or logarithmic Y-axis scale + non-overlapping ticks for USD values. */
+    function buildUsdYScale(values, top, height, logScale) {
+        const positives = values.filter((v) => Number.isFinite(v) && v > 0);
+        if (!logScale || !positives.length) {
+            const maxRaw = positives.length ? Math.max(...positives) : 0;
+            const maxVal = maxRaw > 0 ? maxRaw * 1.12 : 1;
+            const step = niceStep(maxVal, 4);
+            const ticks = [];
+            for (let v = step; v <= maxVal; v += step) ticks.push(v);
+            return {
+                isLog: false,
+                yOf: (v) => top + height - (Math.max(0, v) / maxVal) * height,
+                ticks,
+            };
+        }
+
+        const minPos = Math.min(...positives);
+        const maxPos = Math.max(...positives);
+        let logMin = Math.log10(minPos * 0.7);
+        let logMax = Math.log10(maxPos * 1.2);
+        if (logMax - logMin < 0.5) {
+            const mid = (logMin + logMax) / 2;
+            logMin = mid - 0.25;
+            logMax = mid + 0.25;
+        }
+        const span = logMax - logMin;
+        const yOf = (v) => {
+            if (!(v > 0)) return top + height;
+            const t = (Math.log10(v) - logMin) / span;
+            return top + height - Math.max(0, Math.min(1, t)) * height;
+        };
+
+        // Generate clean 1, 2, 5 × 10^k ticks with minimum 24px spacing
+        const minExp = Math.floor(logMin);
+        const maxExp = Math.ceil(logMax);
+        const candidates = [];
+        for (let exp = minExp; exp <= maxExp; exp++) {
+            const base = 10 ** exp;
+            for (const mult of [1, 2, 5]) {
+                const v = mult * base;
+                const lv = Math.log10(v);
+                if (lv >= logMin + 0.01 && lv <= logMax - 0.01) candidates.push(v);
+            }
+        }
+        const ticks = [];
+        let lastY = Infinity;
+        for (const v of candidates) {
+            const y = yOf(v);
+            if (lastY - y >= 24) {
+                ticks.push(v);
+                lastY = y;
+            }
+        }
+        return { isLog: true, yOf, ticks };
     }
 
     /** Hyperliquid daily candleSnapshot -> Map(YYYY-MM-DD -> notional volume USD). */
@@ -346,11 +430,13 @@
             storageSet({
                 [HL_OI_CACHE_KEY]: state.hlOiCache,
                 [HL_LIQ_CACHE_KEY]: state.hlLiqCache,
+                [HL_VOL_CACHE_KEY]: state.hlQuoteCache,
+                [HL_FEE_RATE_CACHE_KEY]: state.hlFeeRateCache,
             });
         }, 2_000);
     }
 
-    storageGet([PREFS_KEY, API_KEY_STORAGE, HL_OI_CACHE_KEY, HL_LIQ_CACHE_KEY]).then((d) => {
+    storageGet([PREFS_KEY, API_KEY_STORAGE, HL_OI_CACHE_KEY, HL_LIQ_CACHE_KEY, HL_VOL_CACHE_KEY, HL_FEE_RATE_CACHE_KEY]).then((d) => {
         const prefs = d[PREFS_KEY] || {};
         if (METRIC_BY_ID[prefs.metric]) state.prefs.metric = prefs.metric;
         if (typeof prefs.showUsd === "boolean") state.prefs.showUsd = prefs.showUsd;
@@ -359,10 +445,14 @@
         if (!state.prefs.showUsd && !state.prefs.showHlPct) state.prefs.showUsd = true;
         if (VALID_RANGES.has(prefs.range)) state.prefs.range = prefs.range;
         if (prefs.sideMode === "single" || prefs.sideMode === "double") state.prefs.sideMode = prefs.sideMode;
+        if (typeof prefs.logScale === "boolean") state.prefs.logScale = prefs.logScale;
+        if (typeof prefs.hlFeeAuto === "boolean") state.prefs.hlFeeAuto = prefs.hlFeeAuto;
         if (Number.isFinite(prefs.hlFeeBps) && prefs.hlFeeBps > 0 && prefs.hlFeeBps <= 50) state.prefs.hlFeeBps = prefs.hlFeeBps;
         state.hasApiKey = !!(d[API_KEY_STORAGE] || "").trim();
         state.hlOiCache = d[HL_OI_CACHE_KEY] && typeof d[HL_OI_CACHE_KEY] === "object" ? d[HL_OI_CACHE_KEY] : {};
         state.hlLiqCache = d[HL_LIQ_CACHE_KEY] && typeof d[HL_LIQ_CACHE_KEY] === "object" ? d[HL_LIQ_CACHE_KEY] : {};
+        state.hlQuoteCache = d[HL_VOL_CACHE_KEY] && typeof d[HL_VOL_CACHE_KEY] === "object" ? d[HL_VOL_CACHE_KEY] : {};
+        state.hlFeeRateCache = d[HL_FEE_RATE_CACHE_KEY] && typeof d[HL_FEE_RATE_CACHE_KEY] === "object" ? d[HL_FEE_RATE_CACHE_KEY] : {};
         if (state.open) loadCurrentMarketData();
     });
 
@@ -384,10 +474,26 @@
                 state.hlLiqCache = {};
                 if (state.open && state.prefs.metric === "liqVol") loadCurrentMarketData({ forceHl: true });
             }
+            if (changes[HL_VOL_CACHE_KEY] && !changes[HL_VOL_CACHE_KEY].newValue) {
+                state.hlQuoteCache = {};
+                if (state.open && state.prefs.metric === "fees") loadCurrentMarketData({ forceHl: true });
+            }
+            if (changes[HL_FEE_RATE_CACHE_KEY] && !changes[HL_FEE_RATE_CACHE_KEY].newValue) {
+                state.hlFeeRateCache = {};
+                if (state.open && state.prefs.metric === "fees") loadCurrentMarketData({ forceHl: true });
+            }
             if (changes[PREFS_KEY]?.newValue) {
-                const nextBps = changes[PREFS_KEY].newValue.hlFeeBps;
-                if (Number.isFinite(nextBps) && nextBps > 0 && nextBps <= 50 && nextBps !== state.prefs.hlFeeBps) {
-                    state.prefs.hlFeeBps = nextBps;
+                const p = changes[PREFS_KEY].newValue;
+                let changedFees = false;
+                if (typeof p.hlFeeAuto === "boolean" && p.hlFeeAuto !== state.prefs.hlFeeAuto) {
+                    state.prefs.hlFeeAuto = p.hlFeeAuto;
+                    changedFees = true;
+                }
+                if (Number.isFinite(p.hlFeeBps) && p.hlFeeBps > 0 && p.hlFeeBps <= 50 && p.hlFeeBps !== state.prefs.hlFeeBps) {
+                    state.prefs.hlFeeBps = p.hlFeeBps;
+                    changedFees = true;
+                }
+                if (changedFees) {
                     if (state.open && state.prefs.metric === "fees") loadCurrentMarketData();
                     renderKeyPanel();
                 }
@@ -592,10 +698,9 @@
 
     async function loadHl0xArchive(dataset, hlMatch, lighterDays, { force = false } = {}) {
         if (!hlMatch || !state.hasApiKey) return {};
-        const isLiq = dataset === "liq";
-        const cacheStore = isLiq ? state.hlLiqCache : state.hlOiCache;
-        const msgType = isLiq ? "pp-0xarchive-liq-vol" : "pp-0xarchive-oi";
-        const normalize = isLiq ? normalizeHlLiqRows : normalizeHlArchiveRows;
+        const cacheStore = dataset === "liq" ? state.hlLiqCache : dataset === "candles" ? state.hlQuoteCache : state.hlOiCache;
+        const msgType = dataset === "liq" ? "pp-0xarchive-liq-vol" : dataset === "candles" ? "pp-0xarchive-candles" : "pp-0xarchive-oi";
+        const normalize = dataset === "liq" ? normalizeHlLiqRows : dataset === "candles" ? normalizeHlQuoteRows : normalizeHlArchiveRows;
 
         const key = hlMatch.hlSymbol;
         const entry = cacheStore[key] || { days: {}, fetchedAt: 0, oldestRequestedMs: Infinity };
@@ -605,7 +710,7 @@
 
         const alreadyFresh = !force
             && (Date.now() - (entry.fetchedAt || 0) < HL_HIST_RECHECK_MS)
-            && (isLiq || entry.days[yesterday] !== undefined)
+            && (dataset === "liq" || entry.days[yesterday] !== undefined)
             && (entry.oldestRequestedMs <= wantedStartMs + DAY_MS || entry.planLimited30d);
 
         if (alreadyFresh) {
@@ -625,7 +730,7 @@
                 interval: "1d",
             });
             if (!resp.ok) {
-                if (!resp.noKey) state.hlError = resp.error || "0xArchive request failed";
+                if (!resp.noKey && dataset !== "candles") state.hlError = resp.error || "0xArchive request failed";
                 return entry.days;
             }
             const incoming = normalize(resp.rows);
@@ -642,6 +747,40 @@
         } finally {
             state.loadingHl = false;
         }
+    }
+
+    async function loadHlFeeRateSample(hlMatch, { force = false } = {}) {
+        if (!hlMatch || !state.hasApiKey || !state.prefs.hlFeeAuto) return null;
+        const key = hlMatch.hlSymbol;
+        const cached = state.hlFeeRateCache[key];
+        if (!force && cached && Date.now() - (cached.sampledAt || 0) < HL_FEE_SAMPLE_TTL_MS) {
+            return cached;
+        }
+        const resp = await send0xArchiveRequest("pp-0xarchive-fee-sample", {
+            symbol: hlMatch.hlSymbol,
+            hip3: hlMatch.hip3,
+        });
+        if (!resp.ok || !Number.isFinite(resp.effectiveBps)) return cached || null;
+        const entry = {
+            effectiveBps: resp.effectiveBps,
+            takerBps: resp.takerBps,
+            makerBps: resp.makerBps,
+            sampleCount: resp.sampleCount,
+            sampledAt: resp.sampledAt || Date.now(),
+        };
+        state.hlFeeRateCache[key] = entry;
+        saveHlCachesSoon();
+        return entry;
+    }
+
+    function effectiveHlFeeRate(hlMatch) {
+        const sample = hlMatch && state.prefs.hlFeeAuto && state.hasApiKey
+            ? state.hlFeeRateCache[hlMatch.hlSymbol] || null
+            : null;
+        if (sample && Number.isFinite(sample.effectiveBps)) {
+            return { bps: sample.effectiveBps, sampled: true, sample };
+        }
+        return { bps: state.prefs.hlFeeBps, sampled: false, sample: null };
     }
 
     function hlFeeMapFromVolume(volDays, bps) {
@@ -684,11 +823,17 @@
         const hlMatch = metric.hasHl ? resolveHlSymbol(market.symbol, hlLive) : null;
 
         // Render immediately using cached HL data (and live point for OI)
-        const initialHlDays = !hlMatch ? {}
-            : metric.hlSource === "0xarchive_oi" ? (state.hlOiCache[hlMatch.hlSymbol]?.days || {})
-            : metric.hlSource === "0xarchive_liq" ? (state.hlLiqCache[hlMatch.hlSymbol]?.days || {})
-            : metric.hlSource === "hl_candle_est" ? hlFeeMapFromVolume(state.hlVolCache.get(hlMatch.hlSymbol)?.days, state.prefs.hlFeeBps)
-            : {};
+        let initialHlDays = {};
+        if (hlMatch) {
+            if (metric.hlSource === "0xarchive_oi") {
+                initialHlDays = state.hlOiCache[hlMatch.hlSymbol]?.days || {};
+            } else if (metric.hlSource === "0xarchive_liq") {
+                initialHlDays = state.hlLiqCache[hlMatch.hlSymbol]?.days || {};
+            } else if (metric.hlSource === "hl_candle_est") {
+                const mergedVol = mergeVolumeMaps(state.hlVolCache.get(hlMatch.hlSymbol)?.days, state.hlQuoteCache[hlMatch.hlSymbol]?.days);
+                initialHlDays = hlFeeMapFromVolume(mergedVol, effectiveHlFeeRate(hlMatch).bps);
+            }
+        }
 
         updateModel(metric, market, lighterRes, hlMatch, initialHlDays);
 
@@ -700,8 +845,13 @@
             } else if (metric.hlSource === "0xarchive_liq" && state.hasApiKey) {
                 hlDays = await loadHl0xArchive("liq", hlMatch, lighterRes.days, { force: forceHl });
             } else if (metric.hlSource === "hl_candle_est") {
-                const volDays = await loadHlDailyVolume(hlMatch, wantedStartMsFor(lighterRes.days));
-                hlDays = hlFeeMapFromVolume(volDays, state.prefs.hlFeeBps);
+                const [candleVol, quoteVol] = await Promise.all([
+                    loadHlDailyVolume(hlMatch, wantedStartMsFor(lighterRes.days)),
+                    state.hasApiKey ? loadHl0xArchive("candles", hlMatch, lighterRes.days, { force: forceHl }) : Promise.resolve({}),
+                    state.hasApiKey ? loadHlFeeRateSample(hlMatch, { force: forceHl }) : Promise.resolve(null),
+                ]);
+                const mergedVol = mergeVolumeMaps(candleVol, quoteVol);
+                hlDays = hlFeeMapFromVolume(mergedVol, effectiveHlFeeRate(hlMatch).bps);
             }
             if (seq !== loadSeq || state.market?.symbol !== market.symbol || state.prefs.metric !== metric.id) return;
             updateModel(metric, market, lighterRes, hlMatch, hlDays);
@@ -717,11 +867,17 @@
             breakdownDays: lighterRes.breakdown,
             rangeId: state.prefs.range,
         });
+        const feeInfo = metric.id === "fees" ? effectiveHlFeeRate(hlMatch) : null;
+        const exactQuoteCount = metric.id === "fees" && hlMatch
+            ? points.filter((p) => state.hlQuoteCache[hlMatch.hlSymbol]?.days?.[p.day] !== undefined).length
+            : 0;
         state.model = {
             metric,
             market,
             hlMatch,
             points,
+            feeInfo,
+            exactQuoteCount,
         };
         refresh();
     }
@@ -1017,13 +1173,27 @@
             },
         });
 
+        const logSep = el("span", { class: "pp-mt-sep" });
+        const logBtn = el("button", {
+            type: "button",
+            class: "pp-mt-btn",
+            "data-scale": "log",
+            text: "Log",
+            title: "Toggle logarithmic USD Y-axis (useful for spiky fees/liquidations or long-horizon growth)",
+            onclick: () => {
+                state.prefs.logScale = !state.prefs.logScale;
+                savePrefs();
+                refresh();
+            },
+        });
+
         const rangeWrap = el("div", { class: "pp-mt-controls" }, [...rangeBtns, el("span", { class: "pp-mt-sep" })]);
         const head = el("div", { class: "pp-mt-head" }, [
             el("div", { class: "pp-mt-controls" }, metricBtns),
             el("div", { class: "pp-mt-controls" }, [rangeWrap, keyBtn]),
         ]);
 
-        const seriesControls = el("div", { class: "pp-mt-controls" }, [usdBtn, hlBtn, sideSep, sideBtn]);
+        const seriesControls = el("div", { class: "pp-mt-controls" }, [usdBtn, hlBtn, sideSep, sideBtn, logSep, logBtn]);
         const summary = el("div", { class: "pp-mt-summary" });
         const subhead = el("div", { class: "pp-mt-subhead" }, [seriesControls, summary]);
         const notes = el("div");
@@ -1082,7 +1252,7 @@
 
         return {
             root, metricBtns, rangeBtns, rangeWrap, keyBtn, subhead,
-            usdBtn, usdDot, usdLabel, hlBtn, hlDot, hlLabel, sideSep, sideBtn,
+            usdBtn, usdDot, usdLabel, hlBtn, hlDot, hlLabel, sideSep, sideBtn, logSep, logBtn,
             summary, notes, svg, empty, tip, chart, depthHost, pop,
             geom: null, svgRect: null, cross: null, dotUsd: null, dotHl: null,
             lastTipPos: null, popStatus: null, roStatus: null, bpsStatus: null,
@@ -1238,14 +1408,16 @@
         const clearCache = () => {
             state.hlOiCache = {};
             state.hlLiqCache = {};
-            try { chrome.storage.local.remove([HL_OI_CACHE_KEY, HL_LIQ_CACHE_KEY]); } catch (e) {}
-            ui.popStatus = { text: "Cached HL history cleared.", err: false };
+            state.hlQuoteCache = {};
+            state.hlFeeRateCache = {};
+            try { chrome.storage.local.remove([HL_OI_CACHE_KEY, HL_LIQ_CACHE_KEY, HL_VOL_CACHE_KEY, HL_FEE_RATE_CACHE_KEY]); } catch (e) {}
+            ui.popStatus = { text: "Cached HL history & fee samples cleared.", err: false };
             renderKeyPanel();
             if (state.hasApiKey) loadCurrentMarketData({ forceHl: true });
             else refresh();
         };
 
-        // Section 3: Assumed HL effective fee rate (bps) for Fees % of HL (est.)
+        // Section 3: HL effective fee rate (Auto fill-sampled via 0xArchive, or manual bps)
         const bpsInput = el("input", {
             type: "number",
             step: "0.1",
@@ -1267,10 +1439,18 @@
                 return;
             }
             state.prefs.hlFeeBps = Math.round(v * 100) / 100;
+            state.prefs.hlFeeAuto = false;
             savePrefs();
-            ui.bpsStatus = { text: `Using ${state.prefs.hlFeeBps} bps for HL est. fees.`, err: false };
+            ui.bpsStatus = { text: `Manual override: ${state.prefs.hlFeeBps} bps.`, err: false };
             renderKeyPanel();
             if (state.prefs.metric === "fees") loadCurrentMarketData();
+        };
+        const resetAutoBps = () => {
+            state.prefs.hlFeeAuto = true;
+            savePrefs();
+            ui.bpsStatus = { text: state.hasApiKey ? "Auto-sampling per-market fee rate from 0xArchive fills." : `Auto enabled (using ${state.prefs.hlFeeBps} bps fallback until 0xArchive key is set).`, err: false };
+            renderKeyPanel();
+            if (state.prefs.metric === "fees") loadCurrentMarketData({ forceHl: true });
         };
 
         const children = [
@@ -1307,13 +1487,14 @@
             el("div", { class: "pp-mt-pop-sep" }),
 
             el("div", { class: "pp-mt-pop-title" }, [
-                el("span", { text: "HL Effective Fee Rate (Fees % of HL est.)" }),
-                el("span", { text: `${state.prefs.hlFeeBps} bps` }),
+                el("span", { text: "HL Effective Fee Rate (Fees % of HL)" }),
+                el("span", { text: state.prefs.hlFeeAuto && state.hasApiKey ? "Auto (sampled)" : `${state.prefs.hlFeeBps} bps` }),
             ]),
-            el("p", { text: "HL/0xArchive don't expose daily per-market fees, so HL fees are estimated as HL daily candle volume × this fee rate (default 3.5 bps)." }),
+            el("p", { text: "With a 0xArchive key, Auto samples 1,000 real fills per market (taker + maker net of builder fee, cached 24h) and uses exact daily quote_volume. Otherwise falls back to manual bps." }),
             el("div", { class: "pp-mt-pop-row" }, [
                 bpsInput,
                 el("button", { type: "button", class: "pp-mt-cta", text: "Apply", onclick: saveBps }),
+                el("button", { type: "button", class: "pp-mt-btn", "aria-pressed": String(state.prefs.hlFeeAuto), text: "Auto", onclick: resetAutoBps }),
                 el("button", { type: "button", class: "pp-mt-btn", text: "Close", onclick: () => toggleKeyPanel(false) }),
             ]),
             ui.bpsStatus ? el("p", { class: `pp-mt-status${ui.bpsStatus.err ? " pp-err" : ""}`, text: ui.bpsStatus.text }) : null,
@@ -1390,6 +1571,7 @@
             ui.sideBtn.textContent = sideLabel();
             ui.sideBtn.setAttribute("aria-pressed", String(state.prefs.sideMode === "double"));
         }
+        ui.logBtn.setAttribute("aria-pressed", String(state.prefs.logScale));
 
         // Summary strip
         ui.summary.replaceChildren();
@@ -1446,7 +1628,10 @@
                 }
                 if (metric.hasHl && sumOverlapHl > 0) {
                     const share = (sumOverlapLighter / sumOverlapHl) * 100;
-                    const hlLbl = metric.id === "fees" ? `HL Est. (@${state.prefs.hlFeeBps}bps)` : "HL Total";
+                    const feeInfo = model.feeInfo;
+                    const hlLbl = metric.id === "fees"
+                        ? `HL Est. (@${feeInfo ? feeInfo.bps : state.prefs.hlFeeBps}bps${feeInfo?.sampled ? " sampled" : ""})`
+                        : "HL Total";
                     ui.summary.append(el("span", {}, [hlLbl, el("b", { text: formatUSD(sumOverlapHl) })]));
                     ui.summary.append(el("span", {}, [metric.hlLabel, el("b", { text: formatPct(share) })]));
                 }
@@ -1471,7 +1656,14 @@
             } else if (needs0xA && state.hlPlanLimited30d && (state.prefs.range === "90D" || state.prefs.range === "1Y" || state.prefs.range === "ALL")) {
                 note("0xArchive Free key covers the last 30 days (plus any older days cached locally in this browser).", "pp-info");
             } else if (metric.id === "fees") {
-                note(`Hyperliquid fees are estimated from daily HL candle volume × ${state.prefs.hlFeeBps} bps (adjustable in API keys).`, "pp-info");
+                const fi = model.feeInfo;
+                if (fi?.sampled) {
+                    const s = fi.sample;
+                    const qNote = model.exactQuoteCount > 0 ? ` · exact quote volume on ${model.exactQuoteCount}/${model.points.length}d` : "";
+                    note(`HL fees: sampled ${fi.bps} bps from ${s.sampleCount} ${model.hlMatch.hlSymbol} fills (taker ${s.takerBps} + maker ${s.makerBps} bps, ex-builder)${qNote}.`, "pp-info");
+                } else {
+                    note(`HL fees estimated from HL candle volume × ${state.prefs.hlFeeBps} bps (add a 0xArchive key in API keys to auto-sample per-market realized bps + exact quote volume).`, "pp-info");
+                }
             }
         }
     }
@@ -1532,8 +1724,7 @@
 
         const mult = usdMultiplier(metric);
         const usdValues = pts.map((p) => p.lighterUsd * mult);
-        const usdMaxRaw = Math.max(...usdValues, 0);
-        const usdMax = usdMaxRaw > 0 ? usdMaxRaw * 1.12 : 1;
+        const usdScale = buildUsdYScale(usdValues, m.top, height, state.prefs.logScale);
 
         const pctValues = hlPts.map((p) => p.hlPct);
         const pctMaxRaw = pctValues.length ? Math.max(...pctValues) : 1;
@@ -1543,11 +1734,11 @@
         const padX = isBar && pts.length > 1 ? Math.min(12, width / (pts.length * 2)) : 0;
         const plotW = Math.max(1, width - padX * 2);
         const X = (i) => (pts.length === 1 ? m.left + width / 2 : m.left + padX + (i / (pts.length - 1)) * plotW);
-        const Yusd = (v) => m.top + height - (v / usdMax) * height;
+        const Yusd = usdScale.yOf;
         const Ypct = (v) => m.top + height - (v / pctMax) * height;
         const fmt = (n) => n.toFixed(1);
 
-        ui.geom = { left: m.left, top: m.top, width, height, padX, plotW, usdMax, pctMax, dual, canDrawHl, showUsd, metric };
+        ui.geom = { left: m.left, top: m.top, width, height, padX, plotW, Yusd, pctMax, dual, canDrawHl, showUsd, metric };
         ui.svgRect = null;
 
         const frag = document.createDocumentFragment();
@@ -1572,11 +1763,10 @@
         addGrad("pp-mt-grad-hl", HL_PCT_COLOR);
         frag.append(defs);
 
-        // Horizontal gridlines & Y-axis ticks
+        // Horizontal gridlines & Y-axis ticks (linear or log)
         const gridCount = 4;
         if (showUsd) {
-            const usdStep = niceStep(usdMax, gridCount);
-            for (let v = usdStep; v <= usdMax; v += usdStep) {
+            for (const v of usdScale.ticks) {
                 const y = Yusd(v);
                 frag.append(svgEl("line", {
                     x1: m.left, x2: m.left + width, y1: fmt(y), y2: fmt(y),
@@ -1723,7 +1913,7 @@
         const pts = state.model.points;
         const idx = Math.max(0, Math.min(pts.length - 1, state.hoverIdx));
         const p = pts[idx];
-        const { left, top, width, height, padX, plotW, usdMax, pctMax, canDrawHl, showUsd, metric } = ui.geom;
+        const { left, top, width, height, padX, plotW, Yusd, pctMax, canDrawHl, showUsd, metric } = ui.geom;
         const mult = usdMultiplier(metric);
 
         const cx = pts.length === 1 ? left + width / 2 : left + padX + (idx / (pts.length - 1)) * plotW;
@@ -1734,9 +1924,9 @@
             ui.cross.style.display = "";
         }
         if (ui.dotUsd) {
-            if (showUsd) {
+            if (showUsd && (!state.prefs.logScale || p.lighterUsd * mult > 0)) {
                 ui.dotUsd.setAttribute("cx", cxStr);
-                ui.dotUsd.setAttribute("cy", (top + height - ((p.lighterUsd * mult) / usdMax) * height).toFixed(1));
+                ui.dotUsd.setAttribute("cy", Yusd(p.lighterUsd * mult).toFixed(1));
                 ui.dotUsd.style.display = "";
             } else {
                 ui.dotUsd.style.display = "none";
@@ -1769,10 +1959,11 @@
             rows.push(el("div", { class: "pp-mt-tip-sub", text: `Maker ${formatUSD(p.extra.maker)} · Taker ${formatUSD(p.extra.taker)}` }));
         }
         if (metric.hasHl && p.hlUsd !== null) {
+            const fi = state.model.feeInfo;
             const hlTitle = metric.id === "oi"
                 ? `Hyperliquid OI (${sideLabel()})`
                 : metric.id === "fees"
-                    ? `HL Est. Fees (@${state.prefs.hlFeeBps}bps)`
+                    ? `HL Est. Fees (@${fi ? fi.bps : state.prefs.hlFeeBps}bps${fi?.sampled ? " sampled" : ""})`
                     : `Hyperliquid ${metric.label}`;
             rows.push(row(hlTitle, formatUSD(p.hlUsd * mult)));
         }
@@ -1830,9 +2021,12 @@
         lighterLiveOi1Usd,
         normalizeHlArchiveRows,
         normalizeHlLiqRows,
+        normalizeHlQuoteRows,
         normalizeHlCandleVolume,
+        mergeVolumeMaps,
         combineMakerTakerFees,
         hlFeeMapFromVolume,
+        buildUsdYScale,
         buildHlLiveMap,
         resolveHlSymbol,
         buildSeries,

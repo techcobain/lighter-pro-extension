@@ -6,7 +6,7 @@
     const SETTINGS_KEY = "pp_settings";
     const OXA_KEY = "pp_0xarchive_key";
     const PREFS_KEY = "pp_metrics_prefs";
-    const HL_CACHE_KEYS = ["pp_hl_oi_daily", "pp_hl_liq_daily"];
+    const HL_CACHE_KEYS = ["pp_hl_oi_daily", "pp_hl_liq_daily", "pp_hl_vol_daily", "pp_hl_fee_rate_cache"];
     const DEFAULT_BPS = 3.5;
 
     const $ = (id) => document.getElementById(id);
@@ -31,7 +31,9 @@
             const hasMainnet = !!(settings.auth_token || "").trim();
             const hasRh = !!(settings.auth_token_robinhood || "").trim();
             const hasOxa = !!(data?.[OXA_KEY] || "").trim();
-            const bps = Number.isFinite(data?.[PREFS_KEY]?.hlFeeBps) ? data[PREFS_KEY].hlFeeBps : DEFAULT_BPS;
+            const prefs = data?.[PREFS_KEY] || {};
+            const bps = Number.isFinite(prefs.hlFeeBps) ? prefs.hlFeeBps : DEFAULT_BPS;
+            const auto = prefs.hlFeeAuto !== false;
 
             setBadge("ro-mainnet-badge", hasMainnet, hasMainnet ? "Saved ✓" : "Not set");
             $("ro-mainnet-input").placeholder = hasMainnet ? "Token saved — paste new to replace" : "ro:account:...";
@@ -45,7 +47,7 @@
             $("oxa-input").placeholder = hasOxa ? "Key saved — paste new to replace" : "0xa_...";
             $("oxa-clear").style.display = hasOxa ? "" : "none";
 
-            $("bps-badge").textContent = `${bps} bps`;
+            $("bps-badge").textContent = auto && hasOxa ? "Auto (sampled)" : `${bps} bps`;
             $("bps-input").value = String(bps);
         });
     }
@@ -120,9 +122,18 @@
         }
         const rounded = Math.round(v * 100) / 100;
         chrome.storage.local.get(PREFS_KEY, (data) => {
-            const next = { ...(data?.[PREFS_KEY] || {}), hlFeeBps: rounded };
+            const next = { ...(data?.[PREFS_KEY] || {}), hlFeeBps: rounded, hlFeeAuto: false };
             chrome.storage.local.set({ [PREFS_KEY]: next }, () => {
-                setStatus("bps-status", `Saved (${rounded} bps).`);
+                setStatus("bps-status", `Manual override saved (${rounded} bps).`);
+                refreshUI();
+            });
+        });
+    });
+    $("bps-auto").addEventListener("click", () => {
+        chrome.storage.local.get(PREFS_KEY, (data) => {
+            const next = { ...(data?.[PREFS_KEY] || {}), hlFeeAuto: true };
+            chrome.storage.local.set({ [PREFS_KEY]: next }, () => {
+                setStatus("bps-status", "Auto per-market sampling enabled.");
                 refreshUI();
             });
         });

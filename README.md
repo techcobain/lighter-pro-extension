@@ -28,12 +28,12 @@ Shows resting orderbook depth stacked by owner (from `orderBookOrders` + full bo
 ### Metrics Tab
 Injects a **Metrics** tab next to Lighter's **Price / Funding / Details** tabs:
 - **Open Interest (`OI (USD)` & `% of HL`):** Daily history back to genesis from Lighter's `exchangeMetrics` + live point from `orderBookDetails`, compared against Hyperliquid live `metaAndAssetCtxs` and [0xArchive](https://0xarchive.io) (`interval=1d`). Supports core perps, `1000`/`k`-prefixed memes, and HIP-3 equities (`xyz:NVDA` / `rhQQQ`). Internally normalized to **1-sided USD** with a `1-sided / 2-sided` display toggle.
-- **Fees (`Fees (USD)` & `% of HL (est.)`):** Daily Lighter trading fees (`maker_fee + taker_fee`, with maker/taker breakdown on hover) and estimated `% of Hyperliquid` via Hyperliquid's free daily `candleSnapshot` volume × configurable effective fee rate (default `3.5 bps`).
+- **Fees (`Fees (USD)` & `% of HL (est.)`):** Daily Lighter trading fees (`maker_fee + taker_fee`, with maker/taker breakdown on hover). When a 0xArchive key is set, Hyperliquid fees automatically sample 1,000 real fills per market (`taker + maker` net of `builder_fee`, cached 24h) and use exact daily `quote_volume` from 0xArchive candles (falling back to HL's free `candleSnapshot` × configurable manual bps for older dates or when no key is set).
 - **Liq Volume (`Liq Vol (USD)` & `% of HL`):** Daily Lighter liquidation volume and `% of Hyperliquid` via 0xArchive `/liquidations/{symbol}/volume`.
 - **Liq Fees (`Liq Fees (USD)`):** Daily Lighter liquidation fees (standalone).
 - **Pro Depth:** Embedded Pro Depth chart directly inside Metrics.
 
-Toggle USD and `% of HL` independently to view either metric alone or overlaid on a dual Y-axis across `7D`, `30D`, `90D`, `1Y`, or `ALL`.
+Toggle USD and `% of HL` independently to view either metric alone or overlaid on a dual Y-axis across `7D`, `30D`, `90D`, `1Y`, or `ALL`, and toggle **Log** to switch the USD Y-axis to a logarithmic scale on Open Interest, Fees, Liq Volume, and Liq Fees.
 
 ### API keys (Toolbar Popup & Lighter UI)
 Click the extension's toolbar icon (or **API keys** inside the Metrics tab) to configure:
