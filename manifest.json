@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Lighter Pro",
+  "version": "1.0.0",
+  "description": "Portfolio metrics, live funding, sortable market columns, Pro Depth, historical Metrics & hotkeys for Lighter.xyz",
+  "permissions": ["storage"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Lighter Pro — API keys"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://mainnet.zklighter.elliot.ai https://api.rh.lighter.xyz https://api.hyperliquid.xyz https://api.0xarchive.io; base-uri 'self'; form-action 'none'"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "https://app.lighter.xyz/*",
+    "https://mainnet.zklighter.elliot.ai/*",
+    "https://robinhoodchain.lighter.xyz/*",
+    "https://api.rh.lighter.xyz/*",
+    "https://api.hyperliquid.xyz/*",
+    "https://api.0xarchive.io/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://app.lighter.xyz/*", "https://robinhoodchain.lighter.xyz/*"],
+      "js": [
+        "platform.js",
+        "content.js",
+        "hotkeys.js",
+        "market-columns.js",
+        "pro-depth.js",
+        "metrics-tab.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icon-16.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png",
+    "512": "icon-512.png"
+  }
+}

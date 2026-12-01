@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Lighter Pro — API keys</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <header>
+        <div class="title-row">
+            <img src="icon-48.png" alt="" width="18" height="18">
+            <h1>Lighter Pro — API keys</h1>
+        </div>
+    </header>
+
+    <main>
+        <section class="card">
+            <div class="section-head">
+                <span class="section-title">Lighter Read-Only Token (Mainnet)</span>
+                <span class="badge" id="ro-mainnet-badge">Not set</span>
+            </div>
+            <p class="hint">Sent as <code>Authorization</code> on <code>mainnet.zklighter.elliot.ai</code> REST calls so requests count against your account tier (e.g. Builder 240k/min) instead of the 60/min IP cap. Only paste a read-only (<code>ro:...</code>) token.</p>
+            <div class="row">
+                <input id="ro-mainnet-input" type="password" placeholder="ro:account:..." spellcheck="false" autocomplete="off">
+                <button id="ro-mainnet-save" class="btn-primary" type="button">Save</button>
+                <button id="ro-mainnet-clear" class="btn" type="button">Clear</button>
+            </div>
+            <div class="status" id="ro-mainnet-status"></div>
+        </section>
+
+        <section class="card">
+            <div class="section-head">
+                <span class="section-title">Lighter Read-Only Token (Robinhood Chain)</span>
+                <span class="badge" id="ro-rh-badge">Not set</span>
+            </div>
+            <p class="hint">Separate read-only token sent only to <code>api.rh.lighter.xyz</code>.</p>
+            <div class="row">
+                <input id="ro-rh-input" type="password" placeholder="ro:account:..." spellcheck="false" autocomplete="off">
+                <button id="ro-rh-save" class="btn-primary" type="button">Save</button>
+                <button id="ro-rh-clear" class="btn" type="button">Clear</button>
+            </div>
+            <div class="status" id="ro-rh-status"></div>
+        </section>
+
+        <section class="card">
+            <div class="section-head">
+                <span class="section-title">0xArchive API Key</span>
+                <span class="badge" id="oxa-badge">Not set</span>
+            </div>
+            <p class="hint">Used in the Metrics tab for historical Hyperliquid OI and Liquidation Volume (daily). Free keys cover 30 days and daily bars cache locally over time.</p>
+            <div class="row">
+                <input id="oxa-input" type="password" placeholder="0xa_..." spellcheck="false" autocomplete="off">
+                <button id="oxa-save" class="btn-primary" type="button">Save</button>
+                <button id="oxa-clear" class="btn" type="button">Clear</button>
+            </div>
+            <div class="row row-sub">
+                <button id="oxa-clear-cache" class="btn btn-sm" type="button">Clear cached HL history</button>
+            </div>
+            <div class="status" id="oxa-status"></div>
+        </section>
+
+        <section class="card">
+            <div class="section-head">
+                <span class="section-title">HL Effective Fee Rate (Fees % of HL est.)</span>
+                <span class="badge badge-neutral" id="bps-badge">3.5 bps</span>
+            </div>
+            <p class="hint">Hyperliquid daily fees are estimated as HL daily candle volume &times; this rate.</p>
+            <div class="row">
+                <input id="bps-input" type="number" step="0.1" min="0.1" max="50" value="3.5" class="input-short">
+                <button id="bps-save" class="btn-primary" type="button">Apply</button>
+            </div>
+            <div class="status" id="bps-status"></div>
+        </section>
+    </main>
+
+    <footer>
+        Keys are stored locally in Chrome extension storage and never uploaded elsewhere.
+    </footer>
+
+    <script src="popup.js"></script>
+</body>
+</html>
