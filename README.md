@@ -74,3 +74,8 @@ metrics-tab.js     — Metrics tab (OI, Fees, Liq Volume, Liq Fees, embedded Pro
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select this folder.
 4. Visit [app.lighter.xyz/trade](https://app.lighter.xyz/trade) or [robinhoodchain.lighter.xyz/trade](https://robinhoodchain.lighter.xyz/trade).
+
+## Credits & License
+
+Originally forked from [hansolar21/perpetualpulse_extension](https://github.com/hansolar21/perpetualpulse_extension) (MIT License, Copyright © 2025 hansolar) and adapted into a standalone Lighter-focused extension. See [LICENSE](LICENSE).
+
