@@ -737,7 +737,7 @@
         style.id = "pp-metrics-style";
         style.textContent = `
 .pp-mt-tab { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 10px; border: 0; border-radius: var(--radius-card, 4px); background: transparent; cursor: pointer;
-  font: inherit; font-size: 13px; line-height: 16px; color: color-mix(in oklab, var(--color-ink, #f3f3f3) 80%, transparent); transition: color .15s, background-color .15s; white-space: nowrap; flex-shrink: 0; }
+  font: inherit; font-size: 12px; line-height: 16px; color: color-mix(in oklab, var(--color-ink, #f3f3f3) 80%, transparent); transition: color .15s, background-color .15s; white-space: nowrap; flex-shrink: 0; }
 .pp-mt-tab:hover { color: var(--color-ink, #f3f3f3); background: color-mix(in oklab, var(--color-ink, #f3f3f3) 5%, transparent); }
 .pp-mt-tab[aria-pressed="true"] { color: var(--color-ink, #f3f3f3); font-weight: var(--font-weight-medium, 485); background: var(--color-fill, #ffffff0d);
   box-shadow: inset 0 var(--hl-y, .4px) 0 0 var(--hl-top, #ffffff14), 0 0 0 .5px var(--ring-crisp, #000), 0 1px 0 0 var(--edge-under, transparent); }
@@ -907,7 +907,7 @@
                 type: "button",
                 class: "pp-mt-tab",
                 "data-pp-metrics-tab": "",
-                title: "Historical Open Interest, Fees & Liquidations (Perpetualpulse)",
+                title: "Historical Open Interest, Fees & Liquidations (Lighter Pro)",
                 text: "Metrics",
                 onclick: (e) => {
                     e.preventDefault();
@@ -916,6 +916,13 @@
                     tick();
                 },
             });
+            // Match Lighter's native PillTabs typography & padding pixel-for-pixel
+            try {
+                const cs = getComputedStyle(refs.detailsBtn);
+                if (cs.fontSize) tab.style.fontSize = cs.fontSize;
+                if (cs.lineHeight) tab.style.lineHeight = cs.lineHeight;
+                if (cs.padding) tab.style.padding = cs.padding;
+            } catch (e) {}
             tabRow.appendChild(tab);
         } else if (tabRow.lastElementChild !== tab) {
             tabRow.appendChild(tab);
