@@ -7,8 +7,10 @@ const OXARCHIVE_BASE = "https://api.0xarchive.io/v1";
 const OXARCHIVE_INTERVALS = new Set(["1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
 const OXARCHIVE_SYMBOL_RE = /^[A-Za-z0-9:_-]{1,32}$/;
 
-async function fetch0xArchiveRange(apiKey, dataset, symbol, hip3, startMs, endMs, interval, limit = 1000, maxPages = 5) {
-    const family = hip3 ? "hyperliquid/hip3" : "hyperliquid";
+async function fetch0xArchiveRange(apiKey, dataset, symbol, hip3, startMs, endMs, interval, limit = 1000, maxPages = 5, robinhood = false) {
+    const family = dataset === "lighter_oi"
+        ? (robinhood ? "rh-lighter" : "lighter")
+        : (hip3 ? "hyperliquid/hip3" : "hyperliquid");
     const path = dataset === "liq_volume"
         ? `${family}/liquidations/${encodeURIComponent(symbol)}/volume`
         : dataset === "candles"
@@ -69,6 +71,12 @@ async function fetch0xArchiveRange(apiKey, dataset, symbol, hip3, startMs, endMs
                         crossed: typeof item.crossed === "boolean" ? item.crossed : null,
                     });
                 }
+            } else if (dataset === "lighter_oi") {
+                // 0xArchive Lighter / RH-Lighter open_interest is already 1-sided USD
+                const oi1Usd = parseFloat(item.open_interest);
+                if (Number.isFinite(oi1Usd) && oi1Usd >= 0) {
+                    rows.push({ ts, oi1Usd });
+                }
             } else {
                 const oi = parseFloat(item.open_interest);
                 const markPrice = parseFloat(item.mark_price);
@@ -115,6 +123,7 @@ function summarizeTradeFeeSample(rows) {
 
 const MSG_TO_DATASET = {
     "pp-0xarchive-oi": "oi",
+    "pp-0xarchive-lighter-oi": "lighter_oi",
     "pp-0xarchive-liq-vol": "liq_volume",
     "pp-0xarchive-candles": "candles",
     "pp-0xarchive-fee-sample": "trades",
@@ -128,6 +137,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
             const symbol = String(msg.symbol || "").trim();
             const hip3 = !!msg.hip3;
+            const robinhood = !!msg.robinhood;
             const interval = OXARCHIVE_INTERVALS.has(msg.interval) ? msg.interval : "1d";
             const nowMs = Date.now();
             const nowUtcDay = Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth(), new Date(nowMs).getUTCDate());
@@ -166,7 +176,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const endMs = Number.isFinite(msg.endMs) ? msg.endMs : nowMs;
             const startMs = Number.isFinite(msg.startMs) ? msg.startMs : endMs - 30 * 86400_000;
 
-            let res = await fetch0xArchiveRange(stored, dataset, symbol, hip3, startMs, endMs, interval);
+            let res = await fetch0xArchiveRange(stored, dataset, symbol, hip3, startMs, endMs, interval, 1000, 5, robinhood);
             let planLimited30d = false;
 
             // Free keys reject spans/dates older than 30 days (and after day 30, today UTC).
@@ -175,7 +185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             if (!res.ok && (res.status === 400 || res.status === 403) && spanDays > 28) {
                 const fallbackEnd = Math.min(endMs, nowUtcDay - 1000);
                 const fallbackStart = fallbackEnd - 28 * 86400_000;
-                const retry = await fetch0xArchiveRange(stored, dataset, symbol, hip3, fallbackStart, fallbackEnd, interval);
+                const retry = await fetch0xArchiveRange(stored, dataset, symbol, hip3, fallbackStart, fallbackEnd, interval, 1000, 5, robinhood);
                 if (retry.ok) {
                     res = retry;
                     planLimited30d = true;
@@ -184,7 +194,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (endMs >= nowUtcDay) {
                     const fallbackEnd = nowUtcDay - 1000;
                     const fallbackStart = Math.max(startMs, fallbackEnd - 28 * 86400_000);
-                    const retry = await fetch0xArchiveRange(stored, dataset, symbol, hip3, fallbackStart, fallbackEnd, interval);
+                    const retry = await fetch0xArchiveRange(stored, dataset, symbol, hip3, fallbackStart, fallbackEnd, interval, 1000, 5, robinhood);
                     if (retry.ok) {
                         res = retry;
                         planLimited30d = true;
