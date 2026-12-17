@@ -8,7 +8,7 @@ console.log("[Perpetualpulse] content.js injected");
 
 // Single global pointerdown handler for TV equation copy (avoids listener leaks)
 document.addEventListener("pointerdown", (e) => {
-    const row = e.target.closest("[data-pp-tv]");
+    const row = e.target?.closest?.("[data-pp-tv]");
     if (!row || !row._ppHandler) return;
     e.stopPropagation();
     e.preventDefault();
@@ -219,7 +219,7 @@ let _fundingLastFetch = 0;
 const FUNDING_CACHE_MS = 30_000; // REST fallback refresh every 30s
 let _fundingWs = null;
 let _fundingWsRetries = 0;
-let _marketStats = {}; // UPPERCASE symbol -> { marketId, bid, ask, mid, change24h, fundingRate, fundingTs } (read by market-columns.js)
+let _marketStats = {}; // UPPERCASE symbol -> { marketId, bid, ask, mid, change24h, fundingRate, fundingTs, oi, oiUsd2, mark } (read by market-columns.js & metrics-tab.js)
 let _marketStatsUpdatedAt = 0;
 
 function storeMarketStats(update) {
@@ -233,6 +233,10 @@ function storeMarketStats(update) {
         if (data.daily_price_change !== undefined) stats.change24h = data.daily_price_change; // and 24h
         if (data.funding_rate !== undefined) stats.fundingRate = data.funding_rate;
         if (data.funding_timestamp !== undefined) stats.fundingTs = data.funding_timestamp;
+        // Perps only: open_interest is 1-sided base, open_interest_usd is 2-sided USD (read by metrics-tab.js)
+        if (data.open_interest !== undefined) stats.oi = data.open_interest;
+        if (data.open_interest_usd !== undefined) stats.oiUsd2 = data.open_interest_usd;
+        if (data.mark_price !== undefined) stats.mark = data.mark_price;
         // The selector shows rhQQQ/USDC as QQQ/USDC and 1000NOT as kNOT
         const displayName = data.symbol.replace(/^rh/, "").replace(/^1000/, "k");
         for (const symbol of [data.symbol, displayName]) {
@@ -556,9 +560,22 @@ function parseUSD(str) {
 // ---------- Robust Equity Detection ----------
 let _lastGoodEquity = 0;
 
+function getAccountContainer() {
+    for (const testId of [
+        'account-overview-perps-equity',
+        'account-overview-trading-equity',
+        'account-overview-total-account-value'
+    ]) {
+        const el = document.querySelector(`[data-testid="${testId}"]`);
+        if (el?.parentElement) return el.parentElement;
+    }
+    return document.querySelector('div.flex.flex-col.gap-1\\.5.overflow-auto');
+}
+
 function getPortfolioValue() {
     for (const testId of [
         'account-overview-perps-equity',
+        'account-overview-trading-equity',
         'account-overview-total-account-value'
     ]) {
         const el = document.querySelector(`[data-testid="${testId}"]`);
@@ -569,7 +586,7 @@ function getPortfolioValue() {
         }
     }
 
-    const container = document.querySelector('div.flex.flex-col.gap-1\\.5.overflow-auto');
+    const container = getAccountContainer();
     if (!container) return 0;
 
     const rows = container.querySelectorAll(
@@ -833,7 +850,7 @@ function syncMetricRows(container, specs) {
 async function injectMetrics() {
     _injecting = true;
     try {
-    const container = document.querySelector('div.flex.flex-col.gap-1\\.5.overflow-auto');
+    const container = getAccountContainer();
     if (!container) return;
 
     const table = getPositionsTable();
@@ -989,16 +1006,14 @@ function observeTable(table) {
 
 function waitForDomAndData() {
     const table = getPositionsTable();
-    const container = document.querySelector('div.flex.flex-col.gap-1\\.5.overflow-auto');
+    const container = getAccountContainer();
 
-    if (table && container && tableHasData(table)) {
-        injectMetrics();
+    if (table && container) {
+        if (tableHasData(table)) injectMetrics();
         observeTable(table);
     } else if (attempt < maxTries) {
         attempt++;
         _waitTimer = setTimeout(waitForDomAndData, 500);
-    } else {
-        console.warn("[Perpetualpulse] DOM/data not ready after max attempts.");
     }
 }
 

@@ -588,12 +588,12 @@
     async function onViewClick(e) {
         e.stopPropagation();
         const v = view;
-        const clicked = e.target.closest("tr");
+        const clicked = e.target?.closest?.("tr");
         const symbol = v?.rows.find((r) => r.el === clicked)?.symbol;
         if (!symbol || v.clicking) return;
 
         // A button (the favorite star) acts on its real counterpart; only the row body selects
-        const button = e.target.closest("button");
+        const button = e.target?.closest?.("button");
         const buttonIndex = button ? [...clicked.querySelectorAll("button")].indexOf(button) : -1;
 
         // Moving the real list looks like a list change to updateView, so it stands down until done
