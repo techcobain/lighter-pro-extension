@@ -36,6 +36,7 @@
     const BO_RANGE_MODES = ["full", "fixed", "visibleSides", "visibleMin"];
     const BO_UNITS = ["usd", "shares"];
     const BO_SIDES = ["up", "down"];
+    const X_AXES = ["price", "bps"];
 
     // "fixed": a preset or typed range, the same on both sides. The "visible" modes follow the
     // book: each side reaches its last known order ("visibleSides"), or both sides reach the
@@ -72,7 +73,7 @@
         rateLimited: false,
         fetching: false,
         nextPollAt: 0,
-        prefs: { range: 0.5, rangeMode: "fixed", boOpen: false, boRange: 25, boRangeMode: "full", boUnit: "usd", boSide: "up" },
+        prefs: { range: 0.5, rangeMode: "fixed", xAxis: "price", boOpen: false, boRange: 25, boRangeMode: "full", boUnit: "usd", boSide: "up" },
         focus: null,
         slots: new Map(), // group key -> palette slot
         labels: { accounts: {}, l1: {} },
@@ -115,6 +116,7 @@
         const prefs = d[PREFS_KEY] || {};
         if (validRange(prefs.range)) state.prefs.range = prefs.range;
         if (RANGE_MODES.includes(prefs.rangeMode)) state.prefs.rangeMode = prefs.rangeMode;
+        if (X_AXES.includes(prefs.xAxis)) state.prefs.xAxis = prefs.xAxis;
         if (typeof prefs.boOpen === "boolean") state.prefs.boOpen = prefs.boOpen;
         if (validRange(prefs.boRange)) state.prefs.boRange = prefs.boRange;
         if (BO_RANGE_MODES.includes(prefs.boRangeMode)) state.prefs.boRangeMode = prefs.boRangeMode;
@@ -747,6 +749,8 @@
             .sort((a, b) => total(groupMap.get(b.key)) - total(groupMap.get(a.key)));
         const hasOthers = groups.length > slotLayers.length;
         const keys = [...slotLayers.map((s) => s.layer), ...(hasOthers ? [OTHERS] : []), ...(fullBook && reachInRange ? [UNATTRIBUTED] : [])];
+        const focusKey = state.focus && keys.includes(state.focus) ? state.focus : null;
+        const stackKeys = focusKey ? [focusKey, ...keys.filter((k) => k !== focusKey)] : keys;
 
         // Legend: colour, label and group per layer. Accounts of one owner can share a name.
         const layers = {
@@ -793,7 +797,7 @@
                 const vals = [];
                 const cum = [];
                 let base = 0;
-                for (const k of keys) {
+                for (const k of stackKeys) {
                     const past = reachPct !== null && !reached(x, reachPct) && x !== reachPct;
                     const v = k === UNATTRIBUTED ? (past ? Math.max(0, bookCum - bookAtReach) : 0) : sums.get(k) || 0;
                     vals.push(v);
@@ -829,7 +833,7 @@
 
         return {
             snap, isBinary: !!snap.isBinary,
-            bidPct, askPct, span: bidPct + askPct, keys, layers, groups, groupOfAcct, layerOfAcct, bidPts, askPts,
+            bidPct, askPct, span: bidPct + askPct, keys, stackKeys, layers, groups, groupOfAcct, layerOfAcct, bidPts, askPts,
             maxY: peak * 1.05 || 1, totals, reach, fullBook, lookupCandidates,
             bidReached, askReached,
         };
@@ -866,6 +870,19 @@
     function formatPct(value, decimals) {
         const text = `${Math.abs(value).toFixed(decimals)}%`;
         return value < 0 && Number(text.slice(0, -1)) !== 0 ? `−${text}` : text;
+    }
+
+    function formatBps(value, decimals) {
+        const abs = Math.abs(value);
+        let text;
+        if (decimals !== undefined) {
+            text = abs.toFixed(decimals);
+        } else {
+            const dec = abs < 0.1 ? 3 : abs < 1 ? 2 : abs < 100 ? 1 : 0;
+            text = String(Number(abs.toFixed(dec)));
+        }
+        if (Number(text) === 0) return "0 bps";
+        return `${value < 0 ? "−" : "+"}${text} bps`;
     }
 
     function formatCentsDelta(value) {
@@ -1202,6 +1219,26 @@
         const boSideUpBtn = el("button", { class: "pp-dt-btn", "data-bo-side": "up", text: "Up", title: "View resting book from the Up / Yes side", onclick: () => setBoSide("up") });
         const boSideDownBtn = el("button", { class: "pp-dt-btn", "data-bo-side": "down", text: "Down", title: "View mirrored book from the Down / No side (100¢ − price)", onclick: () => setBoSide("down") });
         const boSideSeg = el("div", { class: "pp-dt-controls" }, [boSideUpBtn, boSideDownBtn]);
+        const xAxisSeg = el("div", { class: "pp-dt-controls" }, [
+            el("button", {
+                class: "pp-dt-btn",
+                "data-xaxis": "price",
+                text: "Price",
+                title: "Show prices on the horizontal axis",
+                onclick: () => setXAxis("price"),
+            }),
+            el("button", {
+                class: "pp-dt-btn",
+                "data-xaxis": "bps",
+                text: "bps",
+                title: "Show basis points from mid on the horizontal axis",
+                onclick: () => setXAxis("bps"),
+            }),
+        ]);
+        const perpRightControls = el("div", { class: "pp-dt-controls" }, [
+            xAxisSeg,
+            el("span", { class: "pp-dt-sep" }),
+        ]);
         const boRightControls = el("div", { class: "pp-dt-controls" }, [
             boUnitSeg,
             el("span", { class: "pp-dt-sep" }),
@@ -1209,7 +1246,7 @@
             el("span", { class: "pp-dt-sep" }),
         ]);
         const labelsBtn = el("button", { class: "pp-dt-btn", text: "Labels", onclick: () => toggleLabelsPanel() });
-        const rightGroup = el("div", { class: "pp-dt-controls" }, [boRightControls, labelsBtn]);
+        const rightGroup = el("div", { class: "pp-dt-controls" }, [perpRightControls, boRightControls, labelsBtn]);
         const head = el("div", { class: "pp-dt-head" }, [rangeSeg, rightGroup]);
         const legend = el("div", { class: "pp-dt-legend" });
         const notes = el("div");
@@ -1262,7 +1299,7 @@
         }).observe(chart);
 
         const built = {
-            root, rangeSeg, rangeInput, boRightControls, boUnitSeg, boSideSeg, boSideUpBtn, boSideDownBtn,
+            root, rangeSeg, rangeInput, perpRightControls, xAxisSeg, boRightControls, boUnitSeg, boSideSeg, boSideUpBtn, boSideDownBtn,
             labelsBtn, legend, notes, svg, empty, tip, chart, pop, modeKind: null,
             wrapper: null, geom: null, popStatus: null, cross: null, svgRect: null,
         };
@@ -1274,6 +1311,7 @@
         const kind = binary ? "binary" : "perp";
         if (targetUi.modeKind === kind) return;
         targetUi.modeKind = kind;
+        targetUi.perpRightControls.style.display = binary ? "none" : "";
         targetUi.boRightControls.style.display = binary ? "" : "none";
         if (binary) {
             targetUi.rangeInput.placeholder = "±¢";
@@ -1343,6 +1381,13 @@
     function setBoSide(side) {
         if (state.prefs.boSide === side) return;
         state.prefs.boSide = side;
+        savePrefs();
+        refresh();
+    }
+
+    function setXAxis(axis) {
+        if (state.prefs.xAxis === axis) return;
+        state.prefs.xAxis = axis;
         savePrefs();
         refresh();
     }
@@ -1417,6 +1462,10 @@
             }
             for (const b of ui.boSideSeg.querySelectorAll("button")) {
                 b.setAttribute("aria-pressed", String(b.dataset.boSide === state.prefs.boSide));
+            }
+        } else {
+            for (const b of ui.xAxisSeg.querySelectorAll("button")) {
+                b.setAttribute("aria-pressed", String(b.dataset.xaxis === state.prefs.xAxis));
             }
         }
         ui.labelsBtn.setAttribute("aria-pressed", String(ui.pop.style.display !== "none"));
@@ -1512,27 +1561,45 @@
         frag.append(svgEl("line", { x1: m.left + width, x2: m.left + width, y1: m.top, y2: m.top + height, stroke: "var(--color-line, #ffffff12)" }));
         frag.append(svgEl("line", { x1: m.left, x2: m.left + width, y1: m.top + height, y2: m.top + height, stroke: "var(--color-line, #ffffff12)" }));
 
-        // Price axis: the range's edge prices at the ends, round prices between
-        const mid = model.snap.mid;
-        const lowPrice = model.isBinary ? Math.max(0, mid - model.bidPct / 100) : Math.max(0, mid * (1 - model.bidPct / 100));
-        const highPrice = model.isBinary ? Math.min(1, mid + model.askPct / 100) : mid * (1 + model.askPct / 100);
-        const XP = model.isBinary ? (price) => X((price - mid) * 100) : (price) => X((price / mid - 1) * 100);
-        const priceStep = niceStep(highPrice - lowPrice, Math.max(2, Math.floor(width / 110)));
-        const first = Math.ceil(lowPrice / priceStep);
-        for (let i = first; i * priceStep <= highPrice; i++) {
-            const px = XP(i * priceStep);
-            if (px - m.left < 56 || m.left + width - px < 56) continue;
-            text(px, H - 8, "middle", formatPrice(i * priceStep));
+        // Price axis: the range's edge prices at the ends, round prices between (or bps from mid)
+        if (!model.isBinary && state.prefs.xAxis === "bps") {
+            const lowBps = -model.bidPct * 100;
+            const highBps = model.askPct * 100;
+            const bpsStep = niceStep(highBps - lowBps, Math.max(2, Math.floor(width / 110)));
+            const first = Math.ceil(lowBps / bpsStep);
+            for (let i = first; i * bpsStep <= highBps; i++) {
+                const bps = i * bpsStep;
+                const px = X(bps / 100);
+                if (px - m.left < 72 || m.left + width - px < 72) continue;
+                text(px, H - 8, "middle", formatBps(bps));
+            }
+            text(m.left, H - 8, "start", formatBps(lowBps));
+            text(m.left + width, H - 8, "end", formatBps(highBps));
+        } else {
+            const mid = model.snap.mid;
+            const lowPrice = model.isBinary ? Math.max(0, mid - model.bidPct / 100) : Math.max(0, mid * (1 - model.bidPct / 100));
+            const highPrice = model.isBinary ? Math.min(1, mid + model.askPct / 100) : mid * (1 + model.askPct / 100);
+            const XP = model.isBinary ? (price) => X((price - mid) * 100) : (price) => X((price / mid - 1) * 100);
+            const priceStep = niceStep(highPrice - lowPrice, Math.max(2, Math.floor(width / 110)));
+            const first = Math.ceil(lowPrice / priceStep);
+            for (let i = first; i * priceStep <= highPrice; i++) {
+                const px = XP(i * priceStep);
+                if (px - m.left < 56 || m.left + width - px < 56) continue;
+                text(px, H - 8, "middle", formatPrice(i * priceStep));
+            }
+            text(m.left, H - 8, "start", formatPrice(lowPrice));
+            text(m.left + width, H - 8, "end", formatPrice(highPrice));
         }
-        text(m.left, H - 8, "start", formatPrice(lowPrice));
-        text(m.left + width, H - 8, "end", formatPrice(highPrice));
 
         // Each layer is the line at its cumulative top (precomputed in buildModel -> O(layers * points))
         const dim = (k) => state.focus !== null && state.focus !== k;
-        for (let ki = model.keys.length - 1; ki >= 0; ki--) {
-            const k = model.keys[ki];
+        const strokePaths = [];
+        for (let ki = model.stackKeys.length - 1; ki >= 0; ki--) {
+            const k = model.stackKeys[ki];
             const layer = model.layers[k];
             const unattributed = k === UNATTRIBUTED;
+            const color = unattributed ? "var(--color-meta, #8a8f98)" : layer.color;
+            const focused = state.focus === k;
             for (const pts of [model.bidPts, model.askPts]) {
                 if (!pts.length) continue;
                 const firstIdx = pts.findIndex((p) => p.vals[ki] > 0);
@@ -1543,17 +1610,27 @@
                 for (let i = firstIdx + 1; i < pts.length; i++) {
                     parts.push(`H${fmt(X(pts[i].x))}V${fmt(Y(pts[i].cum[ki]))}`);
                 }
-                frag.append(svgEl("path", {
-                    d: parts.join(""),
+                const d = parts.join("");
+                if (focused && ki === 0) {
+                    frag.append(svgEl("path", {
+                        d: `${d}V${fmt(Y(0))}Z`,
+                        fill: color,
+                        "fill-opacity": unattributed ? 0.08 : 0.12,
+                        stroke: "none",
+                    }));
+                }
+                strokePaths.push(svgEl("path", {
+                    d,
                     fill: "none",
-                    stroke: unattributed ? "var(--color-meta, #8a8f98)" : layer.color,
-                    "stroke-width": state.focus === k ? 2.25 : 1.5,
+                    stroke: color,
+                    "stroke-width": focused ? 2.25 : 1.5,
                     "stroke-linejoin": "round",
                     "stroke-dasharray": unattributed ? "4 3" : "",
                     "stroke-opacity": dim(k) ? 0.2 : 1,
                 }));
             }
         }
+        frag.append(...strokePaths);
 
         // Where the known orders run out
         for (const reach of [model.reach.bid, model.reach.ask]) {
@@ -1624,17 +1701,23 @@
         const fmtVal = (v) => formatDepth(v, model.isBinary);
         const totalText = model.isBinary && state.prefs.boUnit === "shares" ? `${fmtVal(total)} shares` : fmtVal(total);
         const depthLabel = model.isBinary ? (state.prefs.boUnit === "shares" ? "Total Shares" : "Total Collateral") : "Total Depth";
-        const rows = model.keys
+        const rows = model.stackKeys
             .map((k, i) => ({ k, v: stack.point.vals[i] }))
             .filter((r) => r.v > 0)
             .sort((a, b) => b.v - a.v);
 
         const tip = ui.tip;
         const kv = (label, value, cls = "") => el("div", { class: "pp-dt-tip-kv" }, [el("span", { text: label }), el("b", { class: cls, text: value })]);
+        const bpsDecimals = model.span < 0.1 ? 2 : model.span <= 2 ? 1 : 0;
+        const rangeValue = model.isBinary
+            ? formatCentsDelta(x)
+            : state.prefs.xAxis === "bps"
+                ? formatBps(x * 100, bpsDecimals)
+                : formatPct(x, decimals);
         tip.replaceChildren(
             kv("Price", `${stack.bid ? "≥" : "≤"} ${formatPrice(price, true)}`),
             kv(depthLabel, totalText, stack.bid ? "pp-up" : "pp-down"),
-            kv(model.isBinary ? "From Mid" : "Range", model.isBinary ? formatCentsDelta(x) : formatPct(x, decimals)),
+            kv(model.isBinary ? "From Mid" : "Range", rangeValue),
             el("div", { class: "pp-dt-tip-sep" }),
         );
         for (const { k, v } of rows) {
